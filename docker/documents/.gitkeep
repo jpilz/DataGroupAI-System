@@ -1,0 +1,6 @@
+# This folder is watched by n8n for document ingestion
+# Drop your documents here (PDF, TXT, MD, CSV, JSON) to automatically:
+# 1. Extract text content
+# 2. Split into chunks
+# 3. Generate embeddings via Ollama
+# 4. Store in Supabase with pgvector

@@ -1,0 +1,232 @@
+{
+  "name": "Document Ingestion Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "/documents",
+        "triggerOn": "fileAdded",
+        "options": {
+          "includeSubfolders": true
+        }
+      },
+      "id": "file-watcher",
+      "name": "Watch Documents Folder",
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "document-watcher"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "filePath": "={{ $json.path }}"
+      },
+      "id": "read-file",
+      "name": "Read File Content",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract text from different file types\nconst filePath = $input.item.json.path;\nconst fileName = filePath.split('/').pop();\nconst fileExtension = fileName.split('.').pop().toLowerCase();\nconst fileContent = $input.item.binary.data;\n\nlet text = '';\n\n// Convert buffer to string for text files\nif (['txt', 'md', 'json', 'csv'].includes(fileExtension)) {\n  text = fileContent.toString('utf-8');\n} else if (fileExtension === 'pdf') {\n  // For PDF, you'd need a PDF parser - this is a placeholder\n  text = 'PDF parsing requires additional node - use Extract from File node instead';\n} else {\n  text = fileContent.toString('utf-8');\n}\n\nreturn {\n  fileName: fileName,\n  fileType: fileExtension,\n  filePath: filePath,\n  text: text,\n  textLength: text.length\n};"
+      },
+      "id": "extract-text",
+      "name": "Extract Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Split text into chunks with overlap\nconst text = $input.item.json.text;\nconst fileName = $input.item.json.fileName;\nconst fileType = $input.item.json.fileType;\nconst chunkSize = 512; // tokens (approximate as characters)\nconst overlap = 50;\n\nconst chunks = [];\nlet startPos = 0;\n\nwhile (startPos < text.length) {\n  const endPos = Math.min(startPos + chunkSize, text.length);\n  const chunkText = text.substring(startPos, endPos);\n  \n  chunks.push({\n    fileName: fileName,\n    fileType: fileType,\n    chunkIndex: chunks.length,\n    chunkText: chunkText,\n    chunkTokens: chunkText.length\n  });\n  \n  startPos += (chunkSize - overlap);\n}\n\nreturn chunks;"
+      },
+      "id": "chunk-text",
+      "name": "Split into Chunks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/embeddings",
+        "options": {
+          "timeout": 30000
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "nomic-embed-text"
+            },
+            {
+              "name": "prompt",
+              "value": "={{ $json.chunkText }}"
+            }
+          ]
+        }
+      },
+      "id": "generate-embedding",
+      "name": "Generate Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Transform the response to match our database schema\nconst embedding = $input.item.json.embedding;\nconst fileName = $input.item.json.fileName;\nconst fileType = $input.item.json.fileType;\nconst chunkIndex = $input.item.json.chunkIndex;\nconst chunkText = $input.item.json.chunkText;\nconst chunkTokens = $input.item.json.chunkTokens;\n\n// Convert embedding array to PostgreSQL vector format\nconst vectorString = '[' + embedding.join(',') + ']';\n\nreturn {\n  document_name: fileName,\n  document_type: fileType,\n  chunk_index: chunkIndex,\n  chunk_text: chunkText,\n  chunk_tokens: chunkTokens,\n  embedding: vectorString,\n  metadata: JSON.stringify({\n    source: 'n8n-ingestion',\n    processed_at: new Date().toISOString()\n  })\n};"
+      },
+      "id": "transform-data",
+      "name": "Transform for Database",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ai.document_embeddings (document_name, document_type, chunk_index, chunk_text, chunk_tokens, embedding, metadata) VALUES ($1, $2, $3, $4, $5, $6::vector, $7::jsonb) ON CONFLICT (document_name, chunk_index) DO UPDATE SET chunk_text = EXCLUDED.chunk_text, embedding = EXCLUDED.embedding, updated_at = NOW()",
+        "options": {
+          "queryReplacement": "={{ [$json.document_name, $json.document_type, $json.chunk_index, $json.chunk_text, $json.chunk_tokens, $json.embedding, $json.metadata] }}"
+        }
+      },
+      "id": "insert-to-db",
+      "name": "Store in Supabase",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "Supabase Local"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true, \"document\": $json.document_name, \"chunks\": $json.chunk_index + 1, \"message\": \"Document processed successfully\" } }}"
+      },
+      "id": "success-response",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.fileType }}",
+              "operation": "regex",
+              "value2": "txt|md|json|csv|pdf"
+            }
+          ]
+        }
+      },
+      "id": "filter-supported",
+      "name": "Filter Supported Files",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [450, 150]
+    }
+  ],
+  "connections": {
+    "Watch Documents Folder": {
+      "main": [
+        [
+          {
+            "node": "Read File Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read File Content": {
+      "main": [
+        [
+          {
+            "node": "Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text": {
+      "main": [
+        [
+          {
+            "node": "Split into Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split into Chunks": {
+      "main": [
+        [
+          {
+            "node": "Generate Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Embedding": {
+      "main": [
+        [
+          {
+            "node": "Transform for Database",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transform for Database": {
+      "main": [
+        [
+          {
+            "node": "Store in Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store in Supabase": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "id": "1",
+      "name": "AI"
+    },
+    {
+      "id": "2",
+      "name": "Document Processing"
+    }
+  ],
+  "pinData": {},
+  "versionId": "1"
+}
