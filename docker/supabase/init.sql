@@ -6,11 +6,103 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "vector";
 
+-- ============================================================================
+-- STEP 1: Create all roles first before any GRANT statements
+-- ============================================================================
+
+-- Create additional users needed by Supabase services
+-- Note: PostgreSQL doesn't support environment variables in DO blocks
+-- The password must match the POSTGRES_PASSWORD in your .env file
+DO $$
+DECLARE
+    db_password TEXT := 'your-super-secret-postgres-password';
+BEGIN
+    -- Create anon role if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+        CREATE ROLE anon NOLOGIN NOINHERIT;
+    END IF;
+    
+    -- Create authenticated role if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
+        CREATE ROLE authenticated NOLOGIN NOINHERIT;
+    END IF;
+    
+    -- Create service_role if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'service_role') THEN
+        CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
+    END IF;
+    
+    -- Create authenticator user if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'authenticator') THEN
+        EXECUTE format('CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD %L', db_password);
+    END IF;
+    
+    -- Create supabase_auth_admin if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_auth_admin') THEN
+        EXECUTE format('CREATE ROLE supabase_auth_admin NOINHERIT LOGIN PASSWORD %L', db_password);
+    END IF;
+    
+    -- Create supabase_storage_admin if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_storage_admin') THEN
+        EXECUTE format('CREATE ROLE supabase_storage_admin NOINHERIT LOGIN PASSWORD %L', db_password);
+    END IF;
+    
+    -- Create supabase_admin if it doesn't exist
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_admin') THEN
+        EXECUTE format('CREATE ROLE supabase_admin NOINHERIT LOGIN PASSWORD %L', db_password);
+    END IF;
+END
+$$;
+
+-- Grant roles to authenticator
+GRANT anon, authenticated, service_role TO authenticator;
+
+-- Grant necessary database and schema permissions to admin roles
+GRANT ALL ON DATABASE postgres TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+GRANT ALL ON SCHEMA public TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+
+-- Set default privileges for future objects
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO supabase_admin, supabase_auth_admin, supabase_storage_admin, authenticator;
+
+-- ============================================================================
+-- STEP 2: Create schemas and grant permissions
+-- ============================================================================
+
+-- Create all necessary Supabase schemas
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE SCHEMA IF NOT EXISTS storage;
+CREATE SCHEMA IF NOT EXISTS realtime;
+CREATE SCHEMA IF NOT EXISTS _realtime;
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE SCHEMA IF NOT EXISTS graphql;
+CREATE SCHEMA IF NOT EXISTS graphql_public;
+
 -- Create a schema for AI/RAG functionality
 CREATE SCHEMA IF NOT EXISTS ai;
 
--- Grant usage on the schema
+-- Grant usage and creation permissions on all schemas
+GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin, postgres;
+GRANT USAGE, CREATE ON SCHEMA storage TO supabase_storage_admin, postgres;
+GRANT USAGE, CREATE ON SCHEMA realtime TO supabase_admin, postgres;
+GRANT USAGE, CREATE ON SCHEMA _realtime TO supabase_admin, postgres;
+GRANT USAGE ON SCHEMA extensions TO postgres;
+GRANT USAGE ON SCHEMA graphql TO postgres;
+GRANT USAGE ON SCHEMA graphql_public TO postgres, anon, authenticated;
 GRANT USAGE ON SCHEMA ai TO postgres, anon, authenticated, service_role;
+
+-- Grant all permissions on existing objects in these schemas
+GRANT ALL ON ALL TABLES IN SCHEMA auth TO supabase_auth_admin, postgres;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA auth TO supabase_auth_admin, postgres;
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA auth TO supabase_auth_admin, postgres;
+
+GRANT ALL ON ALL TABLES IN SCHEMA storage TO supabase_storage_admin, postgres;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA storage TO supabase_storage_admin, postgres;
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA storage TO supabase_storage_admin, postgres;
 
 -- Create document_embeddings table for vector storage
 CREATE TABLE IF NOT EXISTS ai.document_embeddings (
@@ -186,48 +278,9 @@ ORDER BY last_updated DESC;
 -- Grant access to the view
 GRANT SELECT ON ai.documents_summary TO authenticated, service_role, anon;
 
--- Create additional users needed by Supabase services
-DO $$
-BEGIN
-    -- Create authenticator user if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'authenticator') THEN
-        CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD 'your-super-secret-postgres-password';
-    END IF;
-    
-    -- Create supabase_auth_admin if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_auth_admin') THEN
-        CREATE ROLE supabase_auth_admin NOINHERIT LOGIN PASSWORD 'your-super-secret-postgres-password';
-    END IF;
-    
-    -- Create supabase_storage_admin if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_storage_admin') THEN
-        CREATE ROLE supabase_storage_admin NOINHERIT LOGIN PASSWORD 'your-super-secret-postgres-password';
-    END IF;
-    
-    -- Create supabase_admin if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'supabase_admin') THEN
-        CREATE ROLE supabase_admin NOINHERIT LOGIN PASSWORD 'your-super-secret-postgres-password';
-    END IF;
-    
-    -- Create anon role if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
-        CREATE ROLE anon NOLOGIN NOINHERIT;
-    END IF;
-    
-    -- Create authenticated role if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'authenticated') THEN
-        CREATE ROLE authenticated NOLOGIN NOINHERIT;
-    END IF;
-    
-    -- Create service_role if it doesn't exist
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'service_role') THEN
-        CREATE ROLE service_role NOLOGIN NOINHERIT BYPASSRLS;
-    END IF;
-END
-$$;
-
--- Grant necessary permissions to roles
-GRANT anon, authenticated, service_role TO authenticator;
+-- ============================================================================
+-- Grant necessary permissions to admin roles
+-- ============================================================================
 GRANT ALL ON SCHEMA ai TO supabase_admin;
 GRANT ALL ON ALL TABLES IN SCHEMA ai TO supabase_admin;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA ai TO supabase_admin;
